@@ -123,8 +123,8 @@ declare -A SRC_EXIF
 declare -a SRC_FILES #array of discovered files
 
 declare -a TARGET_FILES #array of discovered files in the target
-declare -A TARGET_EXIF
-declare -A EXIF_TARGET
+declare -A TARGET_EXIF  #array of target paths with associated exif
+declare -A EXIF_TARGET  #array of target exif data with associated paths
 
 declare -A claimedPaths
 declare -A dryrunDirs
@@ -204,24 +204,18 @@ TARGET=${TARGET:-$SOURCE} # if target isn't set, set it to source
 discover SRC_FILES "$SOURCE"
 
 if [[ -d $TARGET ]] && ! inside "$TARGET" "$SOURCE"; then
-  [[ $VERBOSE == true ]] && echo "target is outside source."
+  [[ $VERBOSE == true ]] && echo "target is outside source." >&2
   discover TARGET_FILES "$TARGET"
   get_exif_all TARGET_EXIF "${TARGET_FILES[@]}"
 else
   for f in "${SRC_FILES[@]}"; do
-    case "$f" in
-    "${TARGET%/}/"*)
-      TARGET_FILES+=("$f")
-      ;;
-    esac
+    [[ $f == "${TARGET%/}/"* ]] && TARGET_FILES+=("$f")
   done
   get_exif_all TARGET_EXIF "${TARGET_FILES[@]}"
 fi
 
 get_exif_all SRC_EXIF "${SRC_FILES[@]}"
 declare no_date=0 # TODO: use for counting
-
-declare -A EXIF_TARGET
 
 if [[ $DEDUP == true ]]; then
   for path in "${!TARGET_EXIF[@]}"; do
@@ -231,22 +225,22 @@ fi
 
 for f in "${SRC_FILES[@]}"; do
   is_photo "$f" || continue
-  [[ -n ${SRC_EXIF[$f]} ]] || continue # no EXIF date -> fallback/unsorted
+  [[ -n ${SRC_EXIF[$f]+x} ]] || continue # no EXIF date -> fallback/unsorted
   date=${SRC_EXIF[$f]}
 
-  declare year=${date:0:4}
-  declare month=${date:5:2}
-  declare day=${date:8:2}
+  year=${date:0:4}
+  month=${date:5:2}
+  day=${date:8:2}
 
-  declare dest=""
-  declare dest_dir="$TARGET/$year/$month/$day"
+  dest=""
+  dest_dir="$TARGET/$year/$month/$day"
 
   ensure_dir "$dest_dir"
 
-  declare file_name=${f##*/}
-  declare base_name=${file_name%.*}
-  declare file_ext=${f##*.}
-  declare target_name=$base_name
+  file_name=${f##*/}
+  base_name=${file_name%.*}
+  file_ext=${f##*.}
+  target_name=$file_name
 
   if [[ $RENAME == true ]]; then
     # TODO: more logic needed for configurable names
@@ -255,25 +249,27 @@ for f in "${SRC_FILES[@]}"; do
 
   dest="$dest_dir/$target_name"
 
-  if [[ $DEDUP == true && -n ${EXIF_TARGET["$date"]+x} ]]; then
-    while IFS= read -r cand; do
-      [[ -n $cand ]] || continue
+  if [[ $f == "$dest_dir/$base_name.$file_ext" ]]; then
+    if [[ $DEDUP == true && -n ${EXIF_TARGET["$date"]+x} ]]; then
+      while IFS= read -r cand; do
+        [[ -n $cand ]] || continue
 
-      if inside "$cand" "$dest_dir" && check_hash "$f" "$cand"; then
-        # TODO: check which file has the shorter name and keep it
-        dest_dir="$TARGET/duplicates/$year/$month/$day"
-        ensure_dir "$dest_dir"
-        dest="$dest_dir/$target_name"
-        break
-      fi
+        if inside "$cand" "$dest_dir" && check_hash "$f" "$cand"; then
+          # TODO: check which file has the shorter name and keep it
+          dest_dir="$TARGET/duplicates/$year/$month/$day"
+          ensure_dir "$dest_dir"
+          dest="$dest_dir/$target_name"
+          break
+        fi
 
-    done <<<"${EXIF_TARGET["$date"]}"
+      done <<<"${EXIF_TARGET["$date"]}"
+    fi
   fi
 
-  declare dup_suffix=0
+  dup_suffix=0
 
   while [[ -e "$dest" || -n "${claimedPaths["$dest"]+x}" ]]; do
-    dup_suffix++
+    ((++dup_suffix)) #warning: set -e will fail with post-increment
     target_name="$base_name($dup_suffix).$file_ext"
     dest="$dest_dir/$target_name"
   done
